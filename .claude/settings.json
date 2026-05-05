@@ -1,0 +1,6 @@
+{
+  "permissions": {
+    "allow": ["Read(*)", "Write(*)", "Edit(*)", "Create(*)", "Delete(*)", "Bash(*)"],
+    "additionalDirectories": ["c:\\Users\\Home\\Desktop\\AndroidStudioProjects\\dev\\work\\personalProject\\Consultingweb"]
+  }
+}

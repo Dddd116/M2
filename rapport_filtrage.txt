@@ -1,0 +1,75 @@
+=================================================================
+   RAPPORT DE FILTRAGE PAR ONDELETTES
+   Station de Traitement des Eaux - Sidi Khelifa
+=================================================================
+
+  Base de données utilisée   : SIDI KHELIFA DATA-2018-2019.xlsx
+  Fichier filtré généré      : SIDI KHELIFA DATA_FILTREE.xlsx
+  Dossier des graphiques     : resultats_filtrage/
+
+-----------------------------------------------------------------
+  INFORMATIONS SUR LES DONNÉES
+-----------------------------------------------------------------
+  Nombre total d'échantillons : 730
+  Nombre de colonnes finales  : 18
+
+-----------------------------------------------------------------
+  MÉTHODE DE FILTRAGE
+-----------------------------------------------------------------
+  Méthode utilisée          : Transformée en Ondelettes Discrète (DWT)
+  Bibliothèque              : PyWavelets (pywt)
+  Ondelette utilisée        : db4 (Daubechies ordre 4)
+  Niveau de décomposition   : 3
+  Type de seuillage         : SOFT (seuillage doux)
+  Estimation du bruit       : Médiane des coefficients de détail (MAD)
+  Formule du seuil          : sigma * sqrt(2 * ln(N)) [Donoho & Johnstone]
+  Mode de reconstruction    : symmetric
+
+-----------------------------------------------------------------
+  VARIABLES FILTRÉES (entrées pour le Machine Learning)
+-----------------------------------------------------------------
+  TUR   → TUR_filtre  |  Turbidité (NTU)
+          RMSE = 1.114970  |  SNR = 11.79 dB
+  TE    → TE_filtre  |  Température (°C)
+          RMSE = 0.390795  |  SNR = 19.27 dB
+  pH    → pH_filtre  |  Potentiel Hydrogène (pH)
+          RMSE = 0.035577  |  SNR = 17.76 dB
+  SC    → SC_filtre  |  Conductivité Électrique (µS/cm)
+          RMSE = 1.570195  |  SNR = 31.54 dB
+  DO    → DO_filtre  |  Oxygène Dissous (mg/L)
+          RMSE = 0.346215  |  SNR = 17.22 dB
+
+-----------------------------------------------------------------
+  VARIABLE CIBLE (non filtrée)
+-----------------------------------------------------------------
+  AL2SO4 : Dose de Sulfate d'Aluminium (mg/L)
+  REMARQUE IMPORTANTE : La variable cible 'AL2SO4'
+  n'a PAS été filtrée car elle représente la dose réelle à
+  prédire par les modèles de Machine Learning. Le filtrage
+  de la variable cible introduirait un biais dans la prédiction.
+
+-----------------------------------------------------------------
+  UTILISATION POUR LE MACHINE LEARNING
+-----------------------------------------------------------------
+  Variables d'entrée (X) :
+    → TUR_filtre
+    → TE_filtre
+    → pH_filtre
+    → SC_filtre
+    → DO_filtre
+
+  Variable de sortie (y) :
+    → AL2SO4
+
+  Exemple de code pour charger les données filtrées :
+  -------------------------------------------------------
+  import pandas as pd
+  df = pd.read_excel('SIDI KHELIFA DATA_FILTREE.xlsx')
+  X = df[['TUR_filtre', 'TE_filtre', 'pH_filtre',
+           'SC_filtre', 'DO_filtre']]
+  y = df['AL2SO4']
+  -------------------------------------------------------
+
+=================================================================
+  Filtrage terminé avec succès.
+=================================================================

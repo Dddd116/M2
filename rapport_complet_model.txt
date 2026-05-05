@@ -1,0 +1,364 @@
+===========================================================================
+   RAPPORT COMPLET — MODELE XGBOOST
+   Station de Traitement des Eaux de Sidi Khelifa (2018-2019)
+   Fichier : model.py
+===========================================================================
+
+
+===========================================================================
+  PARTIE 1 — CONTEXTE ET OBJECTIF
+===========================================================================
+
+  Projet    : Prediction de la dose de Sulfate d'Aluminium (AL2SO4)
+  Station   : Sidi Khelifa
+  Donnees   : SIDI KHELIFA DATA_FILTREE.xlsx (base pre-filtree par ondelettes)
+  Periode   : 2018-2019 (730 echantillons journaliers)
+
+  Variables d'entree (X) :
+    - TUR_filtre  : Turbidite filtree (NTU)
+    - TE_filtre   : Temperature filtree (C)
+    - pH_filtre   : pH filtre
+    - SC_filtre   : Conductivite Electrique filtree (uS/cm)
+    - DO_filtre   : Oxygene Dissous filtre (mg/L)
+
+  Variable cible (y) :
+    - AL2SO4 : Dose de Sulfate d'Aluminium a predire (mg/L)
+              [Non filtree — valeur reelle a predire]
+
+  Algorithme utilise : XGBoost (eXtreme Gradient Boosting)
+  Pourquoi XGBoost ?
+    -> Algorithme d'ensemble base sur des arbres de decision boostes
+    -> Tres efficace sur des donnees tabulaires structurees
+    -> Gere naturellement les non-linearites et interactions
+    -> Robuste au bruit grace a la regularisation L1/L2 integree
+    -> Early stopping integre pour eviter le surapprentissage
+
+
+===========================================================================
+  PARTIE 2 — PROBLEMES DETECTES ET CORRECTIONS APPORTEES
+===========================================================================
+
+  PROBLEME 1 : La colonne date n'existe pas en tant que telle
+  -----------------------------------------------------------
+  Situation :
+    Le fichier Excel contient 3 colonnes separees : DD (jour), MM (mois),
+    YY (annee), au lieu d'une seule colonne datetime.
+
+  Ce que j'ai fait :
+    Detection automatique de ces 3 colonnes et reconstruction d'une
+    colonne 'Date' complete via pd.to_datetime({day, month, year}).
+
+  Raison :
+    La saisonnalite est un facteur cle pour ce type de donnees
+    (eau de surface soumise aux variations climatiques). Sans date,
+    impossible d'extraire mois, saison, tendance annuelle.
+
+  -----------------------------------------------------------
+
+  PROBLEME 2 : dropna() supprimait TOUS les echantillons (0 restants)
+  -----------------------------------------------------------
+  Situation :
+    Apres ajout des features lag (shift), le dropna() sans argument
+    supprimait toutes les 730 lignes. Cause : les colonnes 'Unnamed: 9'
+    a 'Unnamed: 12' sont entierement vides (colonnes parasites Excel).
+    dropna() sans subset considere TOUTES les colonnes, donc chaque
+    ligne avait au moins un NaN dans ces colonnes vides.
+
+  Ce que j'ai fait :
+    Remplace df.dropna() par df.dropna(subset=cols_utiles) ou
+    cols_utiles est la liste des colonnes reellement utilisees
+    (features + cible + variables temporelles).
+
+  Raison :
+    On ne veut supprimer que les 3 premieres lignes (qui ont des NaN
+    dans les lags lag1/lag2/lag3). Les colonnes vides ne doivent pas
+    influencer la suppression de donnees.
+
+  Resultat apres correction : 727 echantillons conserves (730 - 3 lags).
+
+
+===========================================================================
+  PARTIE 3 — CHOIX METHODOLOGIQUES ET RAISONS
+===========================================================================
+
+  3.1  FEATURE ENGINEERING AJOUTE
+  ---------------------------------
+
+  a) Variables temporelles :
+     - mois_sin = sin(2*pi*mois/12)
+     - mois_cos = cos(2*pi*mois/12)
+     - jour_annee = numero du jour dans l'annee (1 a 365)
+
+     Raison : XGBoost ne connait pas le temps. Ces features lui permettent
+     de "voir" la saisonnalite. L'encodage cyclique (sin/cos) preserve
+     la continuite decembre -> janvier (le mois 12 est proche du mois 1).
+
+  b) Variables retardees (Lag features) :
+     Pour chaque variable physico-chimique, ajout de :
+     - *_lag1 : valeur d'hier (j-1)
+     - *_lag2 : valeur d'avant-hier (j-2)
+     - *_lag3 : valeur d'il y a 3 jours (j-3)
+
+     Raison : La qualite de l'eau evolue progressivement. La dose
+     d'AL2SO4 d'aujourd'hui depend souvent des conditions des jours
+     precedents (inertie du systeme). Les lags capturent cette dynamique
+     temporelle qu'un modele sans memoire ne peut pas voir.
+
+  c) Colonne saison :
+     Assignation de chaque echantillon a une saison :
+     - Hiver     : decembre, janvier, fevrier
+     - Printemps : mars, avril, mai
+     - Ete       : juin, juillet, aout
+     - Automne   : septembre, octobre, novembre
+
+     Raison : Utilise pour la stratification du split et l'analyse
+     des performances par saison.
+
+  Total features finales : 23
+    5 directes + 15 lags (5 vars x 3 decalages) + 3 temporelles
+
+
+  3.2  SEPARATION TRAIN / TEST STRATIFIEE PAR SAISON
+  ---------------------------------------------------
+  Ratio : 70% Train (508 echantillons) / 30% Test (219 echantillons)
+  Methode : train_test_split avec stratify=saisons
+
+  Pourquoi la stratification par saison ?
+    Les donnees couvrent 2 ans (2018-2019). Sans stratification, un
+    split aleatoire pourrait concentrer certaines saisons dans le test
+    et d'autres dans le train. Par exemple, si l'Ete est sur-represente
+    dans le test, le modele sera evalue sur une distribution differente
+    de celle sur laquelle il a appris.
+
+    La stratification garantit que chaque saison represente ~25% du
+    train ET du test, ce qui assure une evaluation representative.
+
+  Repartition obtenue :
+    Saison       Train   Test   %Train   %Test
+    Hiver          124     53    24.4%   24.2%
+    Printemps      129     55    25.4%   25.1%
+    Ete            128     56    25.2%   25.6%
+    Automne        127     55    25.0%   25.1%
+
+
+  3.3  ENTRAINEMENT AVEC EARLY STOPPING
+  ---------------------------------------
+  Hyperparametres choisis :
+    n_estimators      : 1000  (maximum — arrete tot si necessaire)
+    max_depth         : 5     (profondeur moderee — evite le surapprentissage)
+    learning_rate     : 0.05  (petit pas — apprentissage progressif)
+    subsample         : 0.80  (80% des donnees par arbre — regularisation)
+    colsample_bytree  : 0.80  (80% des features par arbre — regularisation)
+    reg_alpha         : 0.10  (regularisation L1 — sparse features)
+    reg_lambda        : 1.00  (regularisation L2 — lissage des poids)
+    min_child_weight  : 3     (feuilles avec au moins 3 observations)
+    gamma             : 0.10  (gain minimum pour une division)
+
+  Principe de l'early stopping :
+    15% du train sert de validation interne. L'entrainement s'arrete
+    automatiquement si le RMSE de validation ne s'ameliore pas pendant
+    50 iterations consecutives. Cela evite le surapprentissage sans
+    avoir a choisir manuellement n_estimators.
+
+  Meilleure iteration trouvee : 544 (sur 1000 maximum)
+
+
+===========================================================================
+  PARTIE 4 — RESULTATS DETAILLES
+===========================================================================
+
+  4.1  METRIQUES GLOBALES
+  ------------------------
+    Metrique     Train        Test
+    --------------------------------
+    R2           0.9883       0.9502
+    RMSE         0.671 mg/L   1.420 mg/L
+    MAE          0.315 mg/L   1.023 mg/L
+
+  Interpretation :
+    - R2 = 0.95 sur le test : le modele explique 95% de la variance
+      de la dose AL2SO4. C'est une tres bonne performance.
+    - RMSE = 1.42 mg/L : en moyenne, l'erreur de prediction est de
+      +/- 1.42 mg/L sur une plage de 5.70 a 37.15 mg/L.
+    - MAE = 1.02 mg/L : la moitie des erreurs est inferieure a 1 mg/L.
+    - Ecart R2 Train-Test = 0.038 : faible, pas de surapprentissage.
+
+
+  4.2  VALIDATION CROISEE 5-FOLD
+  --------------------------------
+    R2   : 0.9450 +/- 0.0103
+    RMSE : 1.461 +/- 0.144 mg/L
+    MAE  : 0.987 +/- 0.086 mg/L
+
+    R2 par fold : [0.949, 0.952, 0.958, 0.934, 0.932]
+
+  Interpretation :
+    La faible variance (sigma = 0.010) entre les folds confirme que
+    le modele est stable et ne depend pas d'un split particulier.
+    La validation croisee donne un R2 = 0.945 tres proche du R2 test
+    simple (0.950), ce qui renforce la confiance dans le modele.
+
+
+  4.3  PERFORMANCES PAR SAISON (ensemble de TEST)
+  -------------------------------------------------
+    Saison       R2       RMSE       MAE        N
+    -----------------------------------------------
+    Printemps    0.9697   1.230 mg/L  0.847 mg/L   55
+    Hiver        0.9609   1.065 mg/L  0.845 mg/L   53
+    Ete          0.9439   1.361 mg/L  0.980 mg/L   56
+    Automne      0.8931   1.880 mg/L  1.413 mg/L   55
+
+  Observation :
+    -> Printemps et Hiver : tres bonne prediction (R2 > 0.96)
+    -> Automne : saison la plus difficile (R2 = 0.893)
+       Ecart de 0.057 sous la moyenne globale — biais saisonnier.
+
+  Explication possible pour l'Automne :
+    L'automne est une periode de transition climatique (temperature
+    en baisse, premieres pluies, evolution rapide de la turbidite).
+    Ces changements brusques sont plus difficiles a capturer avec
+    des lags de 1-3 jours uniquement.
+
+
+  4.4  IMPORTANCE DES FEATURES (Top 10)
+  ----------------------------------------
+    Rang  Feature              Importance
+    1.    SC_filtre_lag3       0.3828  (38.3%)
+    2.    SC_filtre_lag2       0.2537  (25.4%)
+    3.    mois_cos             0.1138  (11.4%)
+    4.    jour_annee           0.0682   (6.8%)
+    5.    SC_filtre_lag1       0.0351   (3.5%)
+    6.    SC_filtre            0.0181   (1.8%)
+    7.    TE_filtre            0.0177   (1.8%)
+    8.    TE_filtre_lag3       0.0146   (1.5%)
+    9.    TE_filtre_lag1       0.0143   (1.4%)
+    10.   pH_filtre            0.0138   (1.4%)
+
+  Interpretation :
+    -> La Conductivite Electrique retardee (SC lag2 + lag3) domine
+       le modele (63.6% de l'importance totale). Cela est coherent :
+       la SC reflete la mineralisation globale de l'eau et evolue
+       lentement, donc les valeurs d'il y a 2-3 jours sont
+       tres predictives de la dose necessaire aujourd'hui.
+    -> mois_cos (11.4%) confirme que la saisonnalite est un facteur
+       important, justifiant l'ajout des features temporelles.
+    -> TUR_filtre (turbidite) n'apparait pas dans le top 10 malgre
+       son role physique apparent. Cela peut signifier que son effet
+       est deja capture par les autres variables.
+
+
+===========================================================================
+  PARTIE 5 — DIAGNOSTIC DU MODELE
+===========================================================================
+
+  DIAGNOSTIC : BONNE GENERALISATION
+
+  Criteres evalues :
+    Ecart R2 (Train - Test)  : +0.038  [seuil surapprentissage > 0.15]
+    R2 Test                  : 0.950   [seuil sous-apprentissage < 0.70]
+    Variance K-Fold          : 0.010   [seuil instabilite > 0.05]
+
+  Conclusion :
+    Le modele est bien calibre. Il n'y a pas de surapprentissage marque
+    ni de sous-apprentissage. La generalisation est solide.
+
+  Point de vigilance :
+    L'Automne presente un R2 de 0.893, en dessous du reste.
+    Ce n'est pas un probleme critique mais merite attention.
+
+
+===========================================================================
+  PARTIE 6 — PISTES D'AMELIORATION PROPOSEES
+===========================================================================
+
+  1. TUNING DES HYPERPARAMETRES
+     Methode recommandee : Optuna (recherche bayesienne, plus efficace
+     que GridSearchCV sur grands espaces de parametres)
+     Parametres a optimiser :
+       max_depth        : [3, 4, 5, 6, 7]
+       learning_rate    : [0.01, 0.03, 0.05, 0.1]
+       subsample        : [0.6, 0.7, 0.8, 0.9]
+       colsample_bytree : [0.6, 0.7, 0.8, 0.9]
+       reg_alpha        : [0.0, 0.1, 0.5, 1.0, 5.0]
+       reg_lambda       : [0.5, 1.0, 2.0, 5.0]
+
+  2. FEATURE ENGINEERING AVANCE
+     -> Moyennes mobiles : rolling_mean(7j), rolling_std(7j) pour
+        chaque variable — capturent les tendances a court terme
+     -> Interactions physiques : TUR x SC, TUR / DO
+        (ratios et produits entre variables physico-chimiques)
+     -> Variables dummy saisonnieres : one-hot encoding des 4 saisons
+        en remplacement ou en complement de mois_sin/cos
+     -> Tendance lineaire normalisee (index temporel / N)
+
+  3. VALIDATION CROISEE TEMPORELLE
+     Remplacer KFold (aleatoire) par TimeSeriesSplit (sklearn)
+     Raison : KFold melange passe et futur. TimeSeriesSplit entraine
+     toujours sur le passe et valide sur le futur, ce qui simule
+     mieux le contexte reel de deploiement du modele.
+
+  4. ENSEMBLAGE (STACKING)
+     Option A : Combiner XGBoost + LightGBM + CatBoost avec un
+                meta-modele (Ridge ou LinearRegression)
+     Option B : Entrainer un modele XGBoost dedie par saison
+                (4 modeles specialises) — particulierement utile
+                pour corriger le biais sur l'Automne
+
+  5. GESTION DES OUTLIERS
+     -> Identifier les echantillons avec residu > 3*sigma
+     -> Analyser leur origine (erreur de mesure ? evenement exceptionnel ?)
+     -> Optionnellement les supprimer et reentrainer
+
+
+===========================================================================
+  PARTIE 7 — FICHIERS GENERES
+===========================================================================
+
+  Code source :
+    model.py                          Script principal XGBoost
+
+  Dossier resultats_modele/ :
+    predictions_xgboost.xlsx          Predictions vs valeurs reelles
+                                      + residus + erreurs + saison
+    xgboost_tableau_de_bord.png       Graphique 2x2 :
+                                        - Predit vs Reel (scatter)
+                                        - Residus vs Predit
+                                        - Courbe d'apprentissage (early stopping)
+                                        - Distribution des residus
+    xgboost_importance_features.png   Barplot horizontal des 20 features
+                                      les plus importantes (couleurs par type)
+    xgboost_analyse_saisonniere.png   Boxplot residus par saison + R2 par saison
+    xgboost_serie_test.png            Courbe Predit vs Reel sur l'ensemble test
+    rapport_xgboost.txt               Rapport numerique genere automatiquement
+
+
+===========================================================================
+  PARTIE 8 — RESUME EN UNE PAGE
+===========================================================================
+
+  QUOI      Modele XGBoost pour predire la dose AL2SO4 (mg/L)
+
+  DONNEES   727 echantillons journaliers (2018-2019)
+            23 features : 5 physico-chimiques + 15 lags + 3 temporelles
+
+  SPLIT     70% train / 30% test, stratifie par saison
+            -> Assure que les 4 saisons sont representees egalement
+
+  RESULTATS R2 Test  = 0.9502   (95% de la variance expliquee)
+            RMSE     = 1.42 mg/L
+            MAE      = 1.02 mg/L
+            5-Fold R2= 0.9450 +/- 0.0103  (modele stable)
+
+  DIAGNOSTIC Bonne generalisation (pas de surapprentissage)
+             Biais saisonnier detecte sur l'Automne (R2=0.893)
+
+  FEATURE    La Conductivite Electrique retardee (SC_lag2, SC_lag3)
+  DOMINANTE  est le predicteur le plus important (63% de l'importance)
+
+  PROCHAINE  1. Tuning Optuna
+  ETAPE      2. Features rolling_mean / interactions
+             3. Corriger le biais Automne (modele dedie ou stacking)
+
+===========================================================================
+  FIN DU RAPPORT
+===========================================================================
